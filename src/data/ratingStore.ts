@@ -54,6 +54,12 @@ export interface RatingSnapshot {
   participants: RatingParticipant[];
   warnings?: string[];
   totalPosts?: number;
+  /**
+   * Сколько опросов не удалось прочитать из-за ограничения сервисного ключа
+   * (VK отдаёт `polls.getVoters` только пользовательскому токену). Если
+   * значение больше нуля, рейтинг внутри ВК стоит пересчитать в браузере.
+   */
+  pollsSkipped?: number;
 }
 
 /** Всё состояние рейтинга: настройки баллов + последний снимок. */
@@ -171,6 +177,7 @@ export const normalizeSnapshot = (raw: unknown): RatingSnapshot | null => {
       ? source.warnings.filter((entry): entry is string => typeof entry === 'string')
       : [],
     totalPosts: toCount(source.totalPosts),
+    pollsSkipped: toCount(source.pollsSkipped),
   };
 };
 

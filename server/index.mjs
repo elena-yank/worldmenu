@@ -1211,6 +1211,20 @@ const clearRatingToken = async () => {
   return ratingTokenValue;
 };
 
+/**
+ * Код ошибки VK «метод недоступен сервисному ключу» (28).
+ *
+ * `polls.getVoters` VK отдаёт только пользовательскому токену, поэтому со
+ * встроенным сервисным ключом это ожидаемое ограничение, а не сбой: лайки,
+ * комментарии и посты читаются, а участников опросов сервисный ключ не видит.
+ */
+const VK_SERVICE_TOKEN_ERROR = 28;
+
+/** Ошибка «метод недоступен сервисному ключу». */
+const isServiceTokenUnavailable = (error) =>
+  error?.code === VK_SERVICE_TOKEN_ERROR ||
+  /service token/i.test(String(error?.message ?? ''));
+
 /** Ключ сообщества: VK разрешает ~20 запросов/с, держим небольшой зазор. */
 let lastVkCallAt = 0;
 const vkThrottle = async () => {
@@ -1304,6 +1318,12 @@ const vkAccessHint = (error) => {
       );
     case 7:
       return ' Нет прав на это действие — проверьте права токена.';
+    case 28:
+      return (
+        ' Сервисный ключ не видит участников опросов: VK отдаёт ' +
+        'polls.getVoters только пользовательскому токену. Остальные данные ' +
+        'рейтинга при этом считаются.'
+      );
     case 100:
       return ' Неверные параметры запроса — проверьте ID сообщества.';
     default:
@@ -1713,6 +1733,14 @@ const computeRating = async (
   };
 
   let periodPosts = 0;
+  /**
+   * Сколько опросов не удалось прочитать из-за ограничения сервисного ключа.
+   * Клиент по этому счётчику понимает, что внутри ВК стоит пересчитать
+   * рейтинг пользовательским токеном (он видит участников опросов).
+   */
+  let pollsSkipped = 0;
+  /** После первой ошибки 28 остальные опросы даже не запрашиваем. */
+  let pollsUnavailable = false;
 
   for (const post of posts) {
     const postDate = Number(post.date);
@@ -1773,14 +1801,25 @@ const computeRating = async (
       if (pollCreated && (pollCreated < since || pollCreated > until)) {
         continue;
       }
+      if (pollsUnavailable) {
+        pollsSkipped += 1;
+        continue;
+      }
+
       try {
         const voters = await fetchPollVoters(groupId, poll);
         for (const userId of voters) {
           bump(pollsByUser, userId);
         }
       } catch (error) {
-        // `polls.getVoters` не поддерживает сервисный ключ: участников
-        // опроса можно получить только пользовательским токеном.
+        // `polls.getVoters` не поддерживает сервисный ключ (ошибка 28).
+        // Это не сбой, а ограничение VK: остальной рейтинг считается, а
+        // клиент внутри ВК пересчитает опросы пользовательским токеном.
+        if (isServiceTokenUnavailable(error)) {
+          pollsUnavailable = true;
+          pollsSkipped += 1;
+          continue;
+        }
         const hint =
           error?.code === 27 || error?.code === 15 || error?.code === 5
             ? ' (опросы VK отдаёт только по пользовательскому токену)'
@@ -1852,6 +1891,7 @@ const computeRating = async (
     participants,
     warnings,
     totalPosts: periodPosts,
+    pollsSkipped,
   };
 };
 

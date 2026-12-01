@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   RATING_PERIOD_OPTIONS,
+  getRatingSnapshot,
   normalizeWeights,
   useRating,
 } from '../data/ratingStore';
@@ -11,7 +12,7 @@ import {
   refreshRating,
   saveRatingSettings,
 } from '../data/remoteContent';
-import { getLaunchParams, getUserAccessToken } from '../vkBridge';
+import { getLaunchParams, getUserAccessToken, isVkEmbedded } from '../vkBridge';
 import { Field, TextInput } from './AdminFields';
 
 type Status = { kind: 'ok' | 'error'; text: string };
@@ -144,29 +145,35 @@ export const RatingEditor = ({ adminPassword }: { adminPassword: string }) => {
    * VK запрещает ему читать стену (ошибка 27). Токен живёт только в памяти
    * страницы, результат публикуется готовым снимком.
    */
-  const refreshInBrowser = async (): Promise<boolean> => {
+  const refreshInBrowser = async (
+    options: { quiet?: boolean } = {},
+  ): Promise<boolean> => {
+    // `quiet` — резервный пересчёт после успешного серверного: если он не
+    // удался, не затираем сообщение об успешном обновлении ошибкой.
+    const reportFailure = (text: string) => {
+      if (!options.quiet) {
+        setStatus({ kind: 'error', text });
+      }
+    };
+
     const launch = await getLaunchParams();
     const groupId = launch.groupId ?? 0;
 
     if (!groupId) {
-      setStatus({
-        kind: 'error',
-        text:
-          'Не удалось определить ID сообщества. Откройте админку внутри ' +
+      reportFailure(
+        'Не удалось определить ID сообщества. Откройте админку внутри ' +
           'приложения ВКонтакте — ID берётся автоматически из сообщества, ' +
           'в которое добавлено приложение.',
-      });
+      );
       return false;
     }
 
     const access = await getUserAccessToken('wall');
     if (!access.ok) {
-      setStatus({
-        kind: 'error',
-        text:
-          `Не удалось получить доступ через ВКонтакте: ${access.message} ` +
+      reportFailure(
+        `Не удалось получить доступ через ВКонтакте: ${access.message} ` +
           'Расчёт в браузере работает только внутри приложения ВК.',
-      });
+      );
       return false;
     }
 
@@ -195,7 +202,7 @@ export const RatingEditor = ({ adminPassword }: { adminPassword: string }) => {
         adminPassword,
       );
       if (!publishedResult.ok) {
-        setStatus({ kind: 'error', text: publishedResult.error });
+        reportFailure(publishedResult.error);
         return false;
       }
 
@@ -212,10 +219,9 @@ export const RatingEditor = ({ adminPassword }: { adminPassword: string }) => {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'неизвестная ошибка';
-      setStatus({
-        kind: 'error',
-        text: `Не удалось рассчитать рейтинг в браузере: ${explainBrowserError(message)}`,
-      });
+      reportFailure(
+        `Не удалось рассчитать рейтинг в браузере: ${explainBrowserError(message)}`,
+      );
       return false;
     }
   };
@@ -261,14 +267,34 @@ export const RatingEditor = ({ adminPassword }: { adminPassword: string }) => {
     );
 
     if (result.ok) {
-      setRefreshing(false);
       setDirty(false);
       setPeriodOpen(false);
+
+      const successText =
+        'Рейтинг пересчитан и опубликован. Данные обновятся в меню, ' +
+        'на сайте и в приложении ВКонтакте автоматически.';
+
+      // Сервисный ключ не видит участников опросов (ошибка 28). Внутри ВК
+      // пересчитываем рейтинг пользовательским токеном, чтобы учесть опросы.
+      // Кнопку до конца пересчёта держим заблокированной.
+      const pollsSkipped = getRatingSnapshot().snapshot?.pollsSkipped ?? 0;
+      if (pollsSkipped > 0 && isVkEmbedded()) {
+        const recalculated = await refreshInBrowser({ quiet: true });
+        setRefreshing(false);
+        if (recalculated) {
+          return;
+        }
+      }
+
+      setRefreshing(false);
       setStatus({
         kind: 'ok',
         text:
-          'Рейтинг пересчитан и опубликован. Данные обновятся в меню, ' +
-          'на сайте и в приложении ВКонтакте автоматически.',
+          pollsSkipped > 0
+            ? `${successText} Участие в опросах (${pollsSkipped}) не учтено: ` +
+              'сервисный ключ не видит участников опросов. Откройте админку ' +
+              'внутри ВКонтакте, чтобы учесть их автоматически.'
+            : successText,
       });
       return;
     }
@@ -435,6 +461,13 @@ export const RatingEditor = ({ adminPassword }: { adminPassword: string }) => {
             />
           </Field>
         </div>
+
+        <p className="admin-hint">
+          Участников опросов ВКонтакте отдаёт только пользовательскому токену.
+          При обновлении внутри приложения ВК рейтинг пересчитывается с учётом
+          опросов автоматически; при обновлении из обычного браузера опросы не
+          учитываются.
+        </p>
 
         <div className="admin-rating-save">
           <button

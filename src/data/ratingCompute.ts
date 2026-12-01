@@ -590,6 +590,13 @@ export const computeRatingInBrowser = async ({
   };
 
   let periodPosts = 0;
+  /**
+   * Сколько опросов не удалось прочитать из-за ограничения токена (ошибка 28
+   * «method is unavailable with service token»). Пользовательский токен
+   * опросы читает, поэтому счётчик нужен лишь как страховка.
+   */
+  let pollsSkipped = 0;
+  let pollsUnavailable = false;
 
   for (let index = 0; index < posts.length; index += 1) {
     const post = posts[index];
@@ -658,17 +665,27 @@ export const computeRatingInBrowser = async ({
       if (pollCreated && (pollCreated < since || pollCreated > until)) {
         continue;
       }
+      if (pollsUnavailable) {
+        pollsSkipped += 1;
+        continue;
+      }
+
       try {
         const voters = await fetchPollVoters(token, groupId, poll);
         for (const userId of voters) {
           bump(pollsByUser, userId);
         }
       } catch (error) {
-        warn(
-          `Не удалось получить опрос ${poll.id}: ${
-            error instanceof Error ? error.message : 'неизвестная ошибка'
-          }`,
-        );
+        // Ошибка 28 — ограничение сервисного ключа, а не сбой: остальные
+        // данные рейтинга уже получены, поэтому не пугаем администратора.
+        const code = Number((error as { code?: unknown })?.code) || 0;
+        const message = error instanceof Error ? error.message : '';
+        if (code === 28 || /service token/i.test(message)) {
+          pollsUnavailable = true;
+          pollsSkipped += 1;
+          continue;
+        }
+        warn(`Не удалось получить опрос ${poll.id}: ${message || 'неизвестная ошибка'}`);
       }
     }
   }
@@ -742,5 +759,6 @@ export const computeRatingInBrowser = async ({
     participants,
     warnings,
     totalPosts: periodPosts,
+    pollsSkipped,
   };
 };
