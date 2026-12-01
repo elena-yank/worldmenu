@@ -60,6 +60,17 @@ const DATA_FILE = join(DATA_DIR, 'content.json');
 const RATING_TOKEN_FILE = join(DATA_DIR, 'rating-token.json');
 /** id сообщества для рейтинга, сохранённый из админки. */
 const RATING_CONFIG_FILE = join(DATA_DIR, 'rating-config.json');
+/**
+ * Авторы предложенных записей («предложка»), запомненные до публикации.
+ *
+ * VK не отдаёт в API, кто предложил запись, если пост опубликован от имени
+ * сообщества без подписи (`signer_id` пустой). Поэтому при обновлении рейтинга
+ * читаем список предложенных записей и запоминаем автора по тексту: когда
+ * запись опубликуют, её автор будет известен.
+ */
+const RATING_SUGGESTS_FILE = join(DATA_DIR, 'rating-suggests.json');
+/** Сколько секунд храним предложенные записи для сопоставления с постами. */
+const RATING_SUGGEST_TTL_SEC = 60 * 24 * 60 * 60;
 const BACKUP_DIR = join(DATA_DIR, 'backups');
 const BACKUP_LIMIT = Number(process.env.BACKUP_LIMIT || 20);
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES || 50 * 1024 * 1024);
@@ -1051,6 +1062,125 @@ const saveRatingGroupId = async (groupId) => {
   ratingGroupIdLoaded = true;
 };
 
+/**
+ * Нормализует текст записи, чтобы сопоставить предложенную запись с уже
+ * опубликованным постом (VK при публикации может изменить только оформление).
+ */
+const normalizeSuggestionText = (text) =>
+  String(text ?? '')
+    .replace(/^[\s►•·—–-]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .slice(0, 200);
+
+/** Запомненные авторы предложенных записей: `{ userId, key, date, savedAt }`. */
+let ratingSuggestionItems = null;
+let ratingSuggestionWarned = false;
+
+const loadRatingSuggestions = async () => {
+  if (ratingSuggestionItems) {
+    return ratingSuggestionItems;
+  }
+  try {
+    const raw = await readFile(RATING_SUGGESTS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    ratingSuggestionItems = Array.isArray(parsed?.items) ? parsed.items : [];
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      console.warn(
+        '[server] не удалось прочитать предложенные записи:',
+        error.message,
+      );
+    }
+    ratingSuggestionItems = [];
+  }
+  return ratingSuggestionItems;
+};
+
+const saveRatingSuggestions = async () => {
+  await mkdir(DATA_DIR, { recursive: true });
+  const tmpFile = `${RATING_SUGGESTS_FILE}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(
+    tmpFile,
+    JSON.stringify({ items: ratingSuggestionItems ?? [] }, null, 2),
+    { encoding: 'utf8', mode: 0o600 },
+  );
+  await rename(tmpFile, RATING_SUGGESTS_FILE);
+};
+
+/**
+ * Читает список предложенных записей и запоминает их авторов.
+ *
+ * Нужно для постов из «предложки»: после публикации VK отдаёт их от имени
+ * сообщества, а `signer_id` у них пустой. Пока запись ещё в предложке,
+ * `from_id` — это её автор, поэтому запоминаем связку «текст → автор» и
+ * используем при расчёте рейтинга.
+ */
+const pollRatingSuggestions = async () => {
+  try {
+    const token = await ensureRatingToken();
+    const groupId = await ensureRatingGroupId();
+    if (!token || !groupId) {
+      return;
+    }
+
+    const response = await callVk('wall.get', {
+      owner_id: -groupId,
+      count: 100,
+      filter: 'suggests',
+    });
+    const items = Array.isArray(response?.items) ? response.items : [];
+    const list = await loadRatingSuggestions();
+    const now = Math.floor(Date.now() / 1000);
+    const known = new Set(list.map((item) => item.key));
+    let changed = false;
+
+    for (const item of items) {
+      const userId = Number(item?.from_id);
+      const key = normalizeSuggestionText(item?.text);
+      if (!(userId > 0) || !key || known.has(key)) {
+        continue;
+      }
+      list.push({ userId, key, date: Number(item.date) || now, savedAt: now });
+      known.add(key);
+      changed = true;
+    }
+
+    const cutoff = now - RATING_SUGGEST_TTL_SEC;
+    const fresh = list.filter((item) => (Number(item.savedAt) || 0) >= cutoff);
+    if (fresh.length !== list.length) {
+      changed = true;
+    }
+    ratingSuggestionItems = fresh;
+
+    if (changed) {
+      await saveRatingSuggestions();
+    }
+  } catch (error) {
+    // Не критично: без этого авторы «предложки» без подписи просто не
+    // получат баллы, остальной рейтинг считается как обычно.
+    if (!ratingSuggestionWarned) {
+      ratingSuggestionWarned = true;
+      console.warn(
+        '[server] не удалось прочитать предложенные записи:',
+        error.message,
+      );
+    }
+  }
+};
+
+/** Автор предложенной записи по тексту опубликованного поста. */
+const findSuggestionAuthor = async (text) => {
+  const key = normalizeSuggestionText(text);
+  if (!key) {
+    return 0;
+  }
+  const list = await loadRatingSuggestions();
+  const match = list.find((item) => item.key === key);
+  return match ? Number(match.userId) || 0 : 0;
+};
+
 /** Сохраняет токен из админки отдельным файлом (не попадает в API). */
 const saveRatingToken = async (token) => {
   await mkdir(DATA_DIR, { recursive: true });
@@ -1544,6 +1674,10 @@ const computeRating = async (
     throw error;
   }
 
+  // Подтягиваем текущие предложенные записи: их авторов нужно запомнить
+  // до публикации, потому что у опубликованного поста VK автора не отдаёт.
+  await pollRatingSuggestions();
+
   const { since, until } = getRatingPeriodRange(period, custom);
   const warnings = [];
   const warn = (message) => {
@@ -1587,11 +1721,14 @@ const computeRating = async (
     if (postInPeriod) {
       periodPosts += 1;
       // Автор поста. Если запись опубликована от имени сообщества (например,
-      // из «предложки» — предложенных записей), from_id — это само сообщество
-      // (отрицательный id), а реальный автор лежит в signer_id.
+      // из «предложки»), from_id — это само сообщество (отрицательный id),
+      // а автор может быть в signer_id. Если подписи нет, ищем автора среди
+      // запомненных предложенных записей по тексту.
       const fromId = Number(post.from_id);
-      const authorId =
-        fromId > 0 ? fromId : Number(post.signer_id);
+      let authorId = fromId > 0 ? fromId : Number(post.signer_id);
+      if (!(authorId > 0) && fromId <= 0) {
+        authorId = await findSuggestionAuthor(post.text);
+      }
       if (authorId > 0) {
         bump(postsByUser, authorId);
       }
