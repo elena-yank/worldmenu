@@ -67,6 +67,8 @@ interface VkAttachment {
 interface VkPost {
   id: number;
   from_id: number;
+  /** Автор записи от имени сообщества (например, из «предложки»). */
+  signer_id?: number;
   date: number;
   /** Закреплённый пост VK показывает первым, даже если он старый. */
   is_pinned?: number;
@@ -598,7 +600,11 @@ export const computeRatingInBrowser = async ({
     const postInPeriod = postDate >= since && postDate <= until;
     if (postInPeriod) {
       periodPosts += 1;
-      const authorId = Number(post.from_id);
+      // Автор поста. Если запись опубликована от имени сообщества (например,
+      // из «предложки» — предложенных записей), from_id — это само сообщество
+      // (отрицательный id), а реальный автор лежит в signer_id.
+      const fromId = Number(post.from_id);
+      const authorId = fromId > 0 ? fromId : Number(post.signer_id);
       if (authorId > 0) {
         bump(postsByUser, authorId);
       }
