@@ -55,6 +55,8 @@ interface VkPoll {
   id: number;
   owner_id?: number;
   created?: number;
+  /** Анонимный опрос: VK не раскрывает, кто голосовал (ошибки 250/253). */
+  anonymous?: boolean;
   /** Варианты ответа: `polls.getVoters` требует их идентификаторы. */
   answers?: { id?: number }[];
 }
@@ -433,6 +435,82 @@ const fetchPostComments = async (
   return authors;
 };
 
+/**
+ * Разбирает ответ `polls.getVoters`.
+ *
+ * VK возвращает массив по вариантам ответа:
+ *   `[{ answer_id, users: { count, items: [id, ...] } }]`
+ * (при `fields` элементы `items` — объекты). Раньше код читал `items` прямо
+ * у ответа/варианта, поэтому список всегда получался пустым и баллы за
+ * опросы не начислялись. Дополнительно поддерживаем старый формат, где
+ * `users` — массив, первый элемент которого является количеством голосов.
+ */
+const extractPollVoters = (
+  response: unknown,
+): { voters: number[]; total: number; received: number } => {
+  const answers: unknown[] = Array.isArray(response)
+    ? response
+    : response && typeof response === 'object'
+      ? Object.values(response as Record<string, unknown>)
+      : [];
+
+  const voters: number[] = [];
+  let total = 0;
+  let received = 0;
+
+  for (const raw of answers) {
+    if (!raw || typeof raw !== 'object') {
+      continue;
+    }
+
+    const answer = raw as { items?: unknown; users?: unknown };
+    const container = answer.users ?? answer;
+    let items: unknown[] = [];
+    let answerCount = 0;
+
+    if (Array.isArray(container)) {
+      // Старый формат: `[count, id, id, ...]`.
+      const numbers = container.map((entry) => Number(entry));
+      if (numbers.length > 0 && Number.isInteger(numbers[0])) {
+        answerCount = numbers[0];
+        items = numbers.slice(1);
+      } else {
+        items = container;
+      }
+    } else if (container && typeof container === 'object') {
+      const list = container as { count?: unknown; items?: unknown };
+      answerCount = Number(list.count) || 0;
+      if (Array.isArray(list.items)) {
+        items = list.items;
+      }
+    }
+
+    // Плоский вариант `{ answer_id, count, items }`.
+    if (Array.isArray(answer.items)) {
+      items = answer.items;
+    }
+    if (!answerCount) {
+      answerCount = items.length;
+    }
+
+    total = Math.max(total, answerCount);
+    received = Math.max(received, items.length);
+
+    for (const voter of items) {
+      const id = Number(
+        voter && typeof voter === 'object'
+          ? (voter as { id?: unknown }).id
+          : voter,
+      );
+      if (Number.isInteger(id) && id > 0) {
+        voters.push(id);
+      }
+    }
+  }
+
+  return { voters, total, received };
+};
+
 /** Участники опроса, прикреплённого к посту. */
 const fetchPollVoters = async (
   token: string,
@@ -447,43 +525,36 @@ const fetchPollVoters = async (
   }
 
   const voters: number[] = [];
+  const seen = new Set<number>();
   const count = 1000;
   let offset = 0;
   let total = Infinity;
 
   while (offset < total) {
-    const response = await callVk<
-      VkListResponse<{ id: number }> | Record<string, VkListResponse<{ id: number }>>
-    >(token, 'polls.getVoters', {
+    // `fields` не передаём: имена участников всё равно загружаются отдельно
+    // через `users.get`, а `photo_100` в списке допустимых полей этого
+    // метода нет.
+    const response = await callVk<unknown>(token, 'polls.getVoters', {
       owner_id: Number(poll.owner_id) || -groupId,
       poll_id: poll.id,
       answer_ids: answerIds.join(','),
       count,
       offset,
-      fields: 'photo_100',
     });
 
-    // Ответ бывает двух видов: { count, items } или объект по answer_id.
-    const items = Array.isArray((response as VkListResponse<{ id: number }>)?.items)
-      ? (response as VkListResponse<{ id: number }>).items ?? []
-      : Object.values(response ?? {}).flatMap((answer) =>
-          Array.isArray(answer?.items) ? answer.items : [],
-        );
-
-    total =
-      Number((response as VkListResponse<{ id: number }>)?.count) || items.length;
-    for (const voter of items) {
-      if (voter && Number(voter.id) > 0) {
-        voters.push(Number(voter.id));
+    const parsed = extractPollVoters(response);
+    for (const id of parsed.voters) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        voters.push(id);
       }
     }
-    if (items.length === 0) {
+
+    total = parsed.total;
+    if (parsed.received === 0 || parsed.voters.length === 0) {
       break;
     }
     offset += count;
-    if (offset >= total) {
-      break;
-    }
   }
 
   return voters;
@@ -670,6 +741,16 @@ export const computeRatingInBrowser = async ({
         continue;
       }
 
+      // Анонимные опросы VK не отдаёт никому (ошибки 250/253), поэтому
+      // баллы за них начислить нельзя — сообщаем об этом прямо.
+      if (poll.anonymous) {
+        warn(
+          `Опрос ${poll.id} анонимный: VK не раскрывает, кто голосовал, ` +
+            'поэтому баллы за него не начисляются.',
+        );
+        continue;
+      }
+
       try {
         const voters = await fetchPollVoters(token, groupId, poll);
         for (const userId of voters) {
@@ -685,7 +766,14 @@ export const computeRatingInBrowser = async ({
           pollsSkipped += 1;
           continue;
         }
-        warn(`Не удалось получить опрос ${poll.id}: ${message || 'неизвестная ошибка'}`);
+        const hint =
+          code === 250 || code === 253
+            ? ' (анонимный опрос или голосование недоступно)'
+            : '';
+        warn(
+          `Не удалось получить опрос ${poll.id}: ` +
+            `${message || 'неизвестная ошибка'}${hint}`,
+        );
       }
     }
   }
