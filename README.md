@@ -92,8 +92,9 @@ VK принимает картинку виджета только как `icon_
 
 Резервный путь для CI или ручной загрузки — [`scripts/upload-widget-icons.mjs`](scripts/upload-widget-icons.mjs):
 он делает то же самое по ключу сообщества из `VK_GROUP_TOKEN` и пишет результат
-в [`src/data/widgetIcons.json`](src/data/widgetIcons.json), откуда приложение берёт
-готовые `icon_id`.
+в [`src/data/widgetIcons.json`](src/data/widgetIcons.json). Приложение не зависит
+от этого файла: картинки всегда заливаются автоматически при нажатии «Виджет»,
+а из файла они берутся, только если принадлежат этому же сообществу.
 
 ```powershell
 $env:VK_GROUP_TOKEN="vk1.a...."; npm run widget:icons

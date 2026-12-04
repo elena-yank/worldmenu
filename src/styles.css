@@ -1,3 +1,20 @@
+/* ---------- Масштаб шрифта ---------- */
+
+/*
+ * Коэффициент размера шрифта приложения. На мобильных устройствах
+ * (тач-экран или узкий экран) текст делаем на 20% меньше (коэффициент 0.8),
+ * чтобы подписи плиток и содержимое окон аккуратнее помещались на телефоне.
+ */
+:root {
+  --font-scale: 1;
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  :root {
+    --font-scale: 0.8;
+  }
+}
+
 /* ---------- Экран меню ---------- */
 
 .menu-panel {
@@ -116,7 +133,7 @@
  */
 .tile .tile__title {
   color: #ffffff;
-  font-size: min(1.6vw, 18px);
+  font-size: min(calc(1.6vw * var(--font-scale)), calc(18px * var(--font-scale)));
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: 0.03em;
@@ -176,11 +193,19 @@
 
   .tile:nth-child(1) .tile__title,
   .tile:nth-child(2) .tile__title {
-    font-size: clamp(12px, 3.6vw, 18px);
+    font-size: clamp(
+      calc(12px * var(--font-scale)),
+      calc(3.6vw * var(--font-scale)),
+      calc(18px * var(--font-scale))
+    );
   }
 
   .tile:nth-child(n + 3) .tile__title {
-    font-size: clamp(9px, 2.7vw, 14px);
+    font-size: clamp(
+      calc(9px * var(--font-scale)),
+      calc(2.7vw * var(--font-scale)),
+      calc(14px * var(--font-scale))
+    );
   }
 }
 
@@ -208,6 +233,7 @@
   flex-direction: column;
   gap: 12px;
   padding-top: 4px;
+  font-size: calc(16px * var(--font-scale));
 }
 
 .modal-lead {
@@ -282,14 +308,14 @@ a.modal-contact__value:hover {
 /* Заголовки блоков делаем заметнее обычного текста. */
 .modal-heading {
   margin-top: 8px;
-  font-size: 24px;
+  font-size: calc(24px * var(--font-scale));
   font-weight: 700;
   line-height: 1.25;
 }
 
 @media (max-width: 480px) {
   .modal-heading {
-    font-size: 20px;
+    font-size: calc(20px * var(--font-scale));
   }
 }
 
@@ -357,18 +383,18 @@ a.modal-contact__value:hover {
 }
 
 .modal-html h1 {
-  font-size: 26px;
+  font-size: calc(26px * var(--font-scale));
   line-height: 1.25;
 }
 
 .modal-html h2 {
-  font-size: 24px;
+  font-size: calc(24px * var(--font-scale));
   font-weight: 700;
   line-height: 1.25;
 }
 
 .modal-html h3 {
-  font-size: 20px;
+  font-size: calc(20px * var(--font-scale));
   font-weight: 700;
   line-height: 1.3;
 }
@@ -414,7 +440,7 @@ a.modal-contact__value:hover {
 
 .modal-html figcaption {
   color: var(--vkui--color_text_secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   text-align: center;
 }
 
@@ -426,7 +452,7 @@ a.modal-contact__value:hover {
 
 @media (max-width: 480px) {
   .modal-html h2 {
-    font-size: 20px;
+    font-size: calc(20px * var(--font-scale));
   }
 }
 
@@ -511,7 +537,7 @@ a.modal-contact__value:hover {
 .modal-image__caption {
   margin-top: 6px;
   color: var(--vkui--color_text_secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   text-align: center;
 }
 
@@ -550,7 +576,7 @@ a.modal-contact__value:hover {
 .modal-attachment__size {
   flex: 0 0 auto;
   color: var(--vkui--color_text_secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 /* ---------- Разделы «Придиры» (вложенный список) ---------- */
@@ -692,7 +718,7 @@ a.modal-contact__value:hover {
 
 .modal-section__caption {
   color: var(--vkui--color_text_secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 .modal-section__rowtext {

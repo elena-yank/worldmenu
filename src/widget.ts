@@ -122,12 +122,18 @@ const menuItemLink = (appId: number, item: MenuItem, groupId?: number): string =
  */
 const UPLOADED_ICON_IDS = widgetIconIds as Record<string, string>;
 
-/** Все ли картинки виджета уже загружены (по данным `widgetIcons.json`). */
-export const hasAllWidgetIcons = (): boolean =>
-  MENU_ITEMS.every((item) => Boolean(UPLOADED_ICON_IDS[item.id]));
-
-/** Идентификаторы картинок, которые уже лежат в коллекции сообщества. */
-export const getStoredWidgetIconIds = (): Record<string, string> => ({ ...UPLOADED_ICON_IDS });
+/**
+ * Идентификаторы картинок из `widgetIcons.json`, если они принадлежат
+ * указанному сообществу. Формат `icon_id` — `<owner_id>_<photo_id>`, где
+ * `owner_id` для картинок сообщества совпадает с `group_id`, поэтому чужие
+ * идентификаторы отбрасываем: VK их не примет.
+ */
+const storedIconIdsForGroup = (groupId: number): Record<string, string> | undefined => {
+  const belongs = MENU_ITEMS.every((item) =>
+    UPLOADED_ICON_IDS[item.id]?.startsWith(`${groupId}_`),
+  );
+  return belongs ? UPLOADED_ICON_IDS : undefined;
+};
 
 /**
  * Возвращает функцию «пункт меню → icon_id».
@@ -135,7 +141,8 @@ export const getStoredWidgetIconIds = (): Record<string, string> => ({ ...UPLOAD
  * VK принимает картинку только как идентификатор изображения из коллекции
  * сообщества (160×240). Источник выбирается так:
  * 1. идентификаторы, загруженные только что из приложения (переданы в `iconIds`);
- * 2. идентификаторы из `src/data/widgetIcons.json`;
+ * 2. идентификаторы из `src/data/widgetIcons.json`, если они принадлежат этому
+ *    же сообществу (совпадает `owner_id` в `icon_id`);
  * 3. `club<group_id>` — фото сообщества (VK может показать пустой квадрат,
  *    но `icon_id` для `tiles` обязателен, иначе VK отклоняет виджет);
  * 4. если не известен и `group_id` — `icon_id` не передаём.
@@ -147,8 +154,8 @@ const resolveTileIconId = (
   const source =
     iconIds && MENU_ITEMS.every((item) => iconIds[item.id])
       ? iconIds
-      : MENU_ITEMS.every((item) => UPLOADED_ICON_IDS[item.id])
-        ? UPLOADED_ICON_IDS
+      : groupId
+        ? storedIconIdsForGroup(groupId)
         : undefined;
 
   if (source) {

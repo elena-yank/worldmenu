@@ -4,8 +4,6 @@ import {
   DEFAULT_WIDGET_TYPE,
   buildWidgetCode,
   getLocationSearchParams,
-  getStoredWidgetIconIds,
-  hasAllWidgetIcons,
 } from './widget';
 import type { CommunityWidgetType } from './widget';
 
@@ -696,24 +694,30 @@ const uploadWidgetIcon = async (
 };
 
 /** Картинки, загруженные за текущую сессию: чтобы не грузить их повторно. */
-let uploadedWidgetIcons: Record<string, string> | null = null;
+const uploadedWidgetIcons = new Map<number | 'unknown', Record<string, string>>();
 
 type WidgetIconsResult =
   | { ok: true; ids: Record<string, string> }
   | { ok: false; message: string };
 
 /**
- * Гарантирует, что у плиток есть `icon_id`.
+ * Загружает картинки плиток в коллекцию сообщества и возвращает их `icon_id`.
  *
- * Если картинки уже лежат в коллекции (данные из `widgetIcons.json`) — берём их.
- * Иначе загружаем квадратные картинки из пунктов меню и запоминаем на сессию.
+ * Картинки грузятся в сообщество, из которого запущено приложение, поэтому
+ * приложение не зависит от предзагруженных идентификаторов из
+ * `widgetIcons.json`: при установке и обновлении виджета картинки заливаются
+ * автоматически, вручную ничего запускать не нужно. Результат кэшируется на
+ * сессию по сообществу — повторные вызовы (например, «обновить», а затем
+ * «установить») не грузят картинки заново.
  */
-const ensureWidgetIconIds = async (accessToken: string): Promise<WidgetIconsResult> => {
-  if (hasAllWidgetIcons()) {
-    return { ok: true, ids: getStoredWidgetIconIds() };
-  }
-  if (uploadedWidgetIcons) {
-    return { ok: true, ids: uploadedWidgetIcons };
+const ensureWidgetIconIds = async (
+  accessToken: string,
+  groupId?: number,
+): Promise<WidgetIconsResult> => {
+  const cacheKey: number | 'unknown' = groupId ?? 'unknown';
+  const cached = uploadedWidgetIcons.get(cacheKey);
+  if (cached) {
+    return { ok: true, ids: cached };
   }
 
   try {
@@ -725,7 +729,7 @@ const ensureWidgetIconIds = async (accessToken: string): Promise<WidgetIconsResu
         `${item.id}.png`,
       );
     }
-    uploadedWidgetIcons = iconIds;
+    uploadedWidgetIcons.set(cacheKey, iconIds);
     return { ok: true, ids: iconIds };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'неизвестная ошибка';
@@ -782,7 +786,7 @@ export const updateCommunityWidget = async (
       return { ok: false, reason: 'error', message: 'Ключ сообщества не получен.' };
     }
 
-    const icons = await ensureWidgetIconIds(accessToken);
+    const icons = await ensureWidgetIconIds(accessToken, launch.groupId);
 
     const body = new URLSearchParams({
       type,
@@ -822,7 +826,7 @@ export const updateCommunityWidget = async (
         : {
             message:
               `Виджет обновлён, но картинки загрузить не удалось (${icons.message}). ` +
-              'Показано фото сообщества — для картинок запустите npm run widget:icons.',
+              'Показано фото сообщества.',
           }),
     };
   } catch (error) {
@@ -916,31 +920,33 @@ export const installCommunityWidget = async (
   }
 
   // Картинки для плиток: VK принимает только `icon_id`, поэтому перед показом
-  // предпросмотра загружаем их в коллекцию сообщества ключом сообщества.
+  // предпросмотра всегда загружаем их в коллекцию сообщества ключом сообщества.
+  // Идентификаторы из `widgetIcons.json` принадлежат конкретному сообществу и
+  // для другого недействительны, поэтому не переиспользуем их — грузим заново.
   let iconIds: Record<string, string> | undefined;
   let iconWarning: string | undefined;
-  if (!hasAllWidgetIcons()) {
-    try {
-      const tokenData = await withTimeout(
-        bridge.send('VKWebAppGetCommunityToken', {
-          app_id: launch.appId,
-          group_id: groupId,
-          scope: 'app_widget',
-        }),
-        DIALOG_TIMEOUT_MS,
-      );
-      if (tokenData.access_token) {
-        const icons = await ensureWidgetIconIds(tokenData.access_token);
-        if (icons.ok) {
-          iconIds = icons.ids;
-        } else {
-          iconWarning = icons.message;
-        }
+  try {
+    const tokenData = await withTimeout(
+      bridge.send('VKWebAppGetCommunityToken', {
+        app_id: launch.appId,
+        group_id: groupId,
+        scope: 'app_widget',
+      }),
+      DIALOG_TIMEOUT_MS,
+    );
+    if (tokenData.access_token) {
+      const icons = await ensureWidgetIconIds(tokenData.access_token, groupId);
+      if (icons.ok) {
+        iconIds = icons.ids;
+      } else {
+        iconWarning = icons.message;
       }
-    } catch (error) {
-      iconWarning = error instanceof Error ? error.message : 'неизвестная ошибка';
-      console.warn('[vkBridge] картинки виджета не загружены', error);
+    } else {
+      iconWarning = 'ключ сообщества не получен';
     }
+  } catch (error) {
+    iconWarning = error instanceof Error ? error.message : 'неизвестная ошибка';
+    console.warn('[vkBridge] картинки виджета не загружены', error);
   }
 
   try {
@@ -961,7 +967,7 @@ export const installCommunityWidget = async (
           ? {
               message:
                 `Виджет установлен, но картинки загрузить не удалось (${iconWarning}). ` +
-                'Показано фото сообщества — для картинок запустите npm run widget:icons.',
+                'Показано фото сообщества.',
             }
           : {}),
       };
