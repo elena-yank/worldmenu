@@ -591,6 +591,23 @@ const callVkApi = async <T>(
   return payload.response as T;
 };
 
+/**
+ * Вызов метода VK API с токеном (сообщества или пользователя).
+ *
+ * Внутри ВКонтакте запрос идёт через мост (`VKWebAppCallAPIMethod`): прямой
+ * `fetch` к `api.vk.com` из WebView блокируется CORS, и загрузка картинок
+ * виджета падала с «Failed to fetch». Вне ВК (локальная отладка) моста нет —
+ * используем прямой запрос.
+ */
+const callVkApiWithToken = async <T>(
+  method: string,
+  params: Record<string, string>,
+  accessToken: string,
+): Promise<T> =>
+  bridge.isEmbedded()
+    ? callVkApiFromClient<T>(method, params, accessToken)
+    : callVkApi<T>(method, params, accessToken);
+
 /** Итоговый размер картинки плитки; VK требует загружать в тройном размере. */
 const TILE_IMAGE_WIDTH = 480;
 const TILE_IMAGE_HEIGHT = 720;
@@ -657,7 +674,7 @@ const uploadWidgetIcon = async (
   }
   const blob = await renderTileImage(await imageResponse.blob());
 
-  const { upload_url: uploadUrl } = await callVkApi<{ upload_url: string }>(
+  const { upload_url: uploadUrl } = await callVkApiWithToken<{ upload_url: string }>(
     'appWidgets.getGroupImageUploadServer',
     { image_type: '160x240' },
     accessToken,
@@ -666,9 +683,11 @@ const uploadWidgetIcon = async (
   const form = new FormData();
   form.append('file', blob, name);
 
+  // Без заголовка `Authorization`: адрес загрузки уже подписан, а лишний
+  // заголовок вызывает CORS-preflight, на который сервер VK не отвечает
+  // («Failed to fetch»).
   const uploadResponse = await fetch(uploadUrl, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${accessToken}` },
     body: form,
   });
   const uploadText = await uploadResponse.text();
@@ -684,7 +703,7 @@ const uploadWidgetIcon = async (
     throw new Error('Сервер загрузки VK вернул не JSON');
   }
 
-  const saved = await callVkApi<{ id: string }>(
+  const saved = await callVkApiWithToken<{ id: string }>(
     'appWidgets.saveGroupImage',
     { image: btoa(JSON.stringify(uploadResult)) },
     accessToken,
@@ -788,35 +807,19 @@ export const updateCommunityWidget = async (
 
     const icons = await ensureWidgetIconIds(accessToken, launch.groupId);
 
-    const body = new URLSearchParams({
-      type,
-      code: buildWidgetCode(
-        launch.appId,
+    await callVkApiWithToken<number>(
+      'appWidgets.update',
+      {
         type,
-        icons.ok ? icons.ids : undefined,
-        launch.groupId,
-      ),
-      access_token: accessToken,
-      v: VK_API_VERSION,
-    });
-
-    const response = await fetch(`${VK_API_URL}/appWidgets.update`, {
-      method: 'POST',
-      body,
-    });
-    const payload = (await response.json()) as {
-      response?: number;
-      error?: { error_msg?: string; error_code?: number };
-    };
-
-    if (payload.error) {
-      const reason = payload.error.error_msg ?? '';
-      return {
-        ok: false,
-        reason: /access|denied|permission/i.test(reason) ? 'denied' : 'error',
-        message: reason || 'Не удалось обновить виджет.',
-      };
-    }
+        code: buildWidgetCode(
+          launch.appId,
+          type,
+          icons.ok ? icons.ids : undefined,
+          launch.groupId,
+        ),
+      },
+      accessToken,
+    );
 
     return {
       ok: true,
@@ -838,10 +841,13 @@ export const updateCommunityWidget = async (
       };
     }
 
-    const reason = getErrorReason(error);
+    const reason =
+      error instanceof VkBridgeApiError
+        ? error.message
+        : getErrorReason(error) || (error instanceof Error ? error.message : '');
     return {
       ok: false,
-      reason: /denied/i.test(reason) ? 'denied' : 'error',
+      reason: /access|denied|permission/i.test(reason) ? 'denied' : 'error',
       message: reason || 'Не удалось обновить виджет.',
     };
   }
