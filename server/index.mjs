@@ -2572,6 +2572,104 @@ const serveStatic = async (req, res, relativePath) => {
   createReadStream(target).pipe(res);
 };
 
+// ---------------------------------------------------------------------------
+// Прокси загрузки картинок виджета
+// ---------------------------------------------------------------------------
+
+/** Читает тело запроса как бинарный буфер (для картинок). */
+const readRawBody = (req, limit) =>
+  new Promise((resolveBody, rejectBody) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        const error = new Error('Слишком большой запрос');
+        error.code = 'TOO_LARGE';
+        rejectBody(error);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolveBody(Buffer.concat(chunks)));
+    req.on('error', rejectBody);
+  });
+
+/** Разрешённые хосты сервера загрузки VK (защита от SSRF). */
+const isAllowedVkUploadHost = (host) =>
+  /(^|\.)(vk\.com|vk\.ru|userapi\.com)$/i.test(host);
+
+/**
+ * Прокси загрузки картинки плитки в VK.
+ *
+ * Клиент (WebView ВКонтакте) не может POST-ить файл напрямую на сервер
+ * загрузки VK: браузер блокирует запрос по CORS («Failed to fetch»).
+ * Приложение отправляет файл на свой сервер, а он пересылает его в VK —
+ * серверный запрос CORS не подчиняется. `upload_url` подписан и живёт
+ * недолго, поэтому проверяем только хост: иначе получился бы SSRF.
+ */
+const handleWidgetUpload = async (req, res, url) => {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST, OPTIONS');
+    sendJson(res, 405, { error: 'Метод не поддерживается.' });
+    return;
+  }
+
+  const uploadUrl = url.searchParams.get('url') || '';
+  let parsedUpload;
+  try {
+    parsedUpload = new URL(uploadUrl);
+  } catch {
+    sendJson(res, 400, { error: 'Некорректный url загрузки.' });
+    return;
+  }
+  if (
+    parsedUpload.protocol !== 'https:' ||
+    !isAllowedVkUploadHost(parsedUpload.hostname)
+  ) {
+    sendJson(res, 400, { error: 'Недопустимый url загрузки.' });
+    return;
+  }
+
+  let buffer;
+  try {
+    buffer = await readRawBody(req, 10 * 1024 * 1024);
+  } catch (error) {
+    sendJson(res, error?.code === 'TOO_LARGE' ? 413 : 400, {
+      error: 'Не удалось прочитать файл.',
+    });
+    return;
+  }
+  if (!buffer || buffer.length === 0) {
+    sendJson(res, 400, { error: 'Пустой файл.' });
+    return;
+  }
+
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([buffer], { type: 'image/png' }), 'icon.png');
+    const vkResponse = await fetch(uploadUrl, { method: 'POST', body: form });
+    const text = await vkResponse.text();
+    if (!vkResponse.ok) {
+      sendJson(res, 502, {
+        error: `VK отклонил загрузку: ${text.slice(0, 200)}`,
+      });
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(text),
+      'Cache-Control': 'no-store',
+    });
+    res.end(text);
+  } catch (error) {
+    sendJson(res, 502, {
+      error: `Не удалось загрузить картинку: ${error.message}`,
+    });
+  }
+};
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -2600,6 +2698,11 @@ const server = createServer(async (req, res) => {
 
     if (pathname === `${BASE_PATH}/api/content`) {
       await handleApi(req, res);
+      return;
+    }
+
+    if (pathname === `${BASE_PATH}/api/widget/upload-icon`) {
+      await handleWidgetUpload(req, res, url);
       return;
     }
 

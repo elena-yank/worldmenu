@@ -188,21 +188,22 @@ VK принимает картинку только как идентифика�
 `widgetImage` — квадратная картинка (`info1.png`, `hat1.png`, `wand1.png`, `admin1.png`,
 `quibbler1.png`), отдельная от полноэкранной иллюстрации приложения.
 
-Основной источник — готовые `icon_id` из [`src/data/widgetIcons.json`](src/data/widgetIcons.json):
-если файл заполнен, [`ensureWidgetIconIds()`](src/vkBridge.ts) берёт их и ничего не
-грузит. Файл заполняется скриптом (см. ниже).
+Готовые `icon_id` из [`src/data/widgetIcons.json`](src/data/widgetIcons.json) используются,
+только если принадлежат вашему сообществу (совпадает `owner_id` в `icon_id`). Чужие
+идентификаторы VK отклоняет с ошибкой «icon is not a valid id».
 
-Если файл пуст, приложение пытается загрузить картинки само:
+Если для сообщества готовых `icon_id` нет, [`ensureWidgetIconIds()`](src/vkBridge.ts)
+загружает картинки из приложения:
 
 1. `VKWebAppGetCommunityToken` (`scope: 'app_widget'`) — ключ сообщества; админ один раз
    подтверждает права в окне VK, в настройки сообщества заходить не нужно;
 2. `appWidgets.getGroupImageUploadServer` (`image_type=160x240`) — адрес загрузки;
-3. `POST` файла на этот адрес;
+3. файл отправляется **через сервер приложения** (`/api/widget/upload-icon`), который
+   пересылает его в VK без CORS (прямой POST из WebView падает с «Failed to fetch»);
 4. `appWidgets.saveGroupImage` — возвращает `id` вида `230800838_2928790`, он же `icon_id`.
 
 Методы VK API вызываются через мост (`VKWebAppCallAPIMethod`): прямой `fetch` к
-`api.vk.com` из WebView блокируется CORS. Сама загрузка файла (`POST` на адрес VK)
-в браузере тоже может падать по CORS с «Failed to fetch» — тогда нужен скрипт.
+`api.vk.com` из WebView блокируется CORS.
 
 `icon_id` в `tiles` обязателен — без него VK возвращает ошибку
 `One of the parameters specified was missing or invalid : tiles[0].icon_id is empty`.
@@ -212,10 +213,10 @@ VK принимает картинку только как идентифика�
 Перед загрузкой картинка перерисовывается в canvas под 480×720 (`renderTileImage()`),
 иначе квадратный исходник не проходит проверку размера на сервере VK.
 
-Скрипт — [`scripts/upload-widget-icons.mjs`](scripts/upload-widget-icons.mjs)
+Резервный путь — [`scripts/upload-widget-icons.mjs`](scripts/upload-widget-icons.mjs)
 (`npm run widget:icons` с ключом сообщества в `VK_GROUP_TOKEN`): делает те же шаги
 на сервере (без CORS) и пишет идентификаторы в
-[`src/data/widgetIcons.json`](src/data/widgetIcons.json), откуда приложение берёт их.
+[`src/data/widgetIcons.json`](src/data/widgetIcons.json).
 
 #### Обновление уже установленного виджета
 

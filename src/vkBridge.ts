@@ -4,7 +4,7 @@ import {
   DEFAULT_WIDGET_TYPE,
   buildWidgetCode,
   getLocationSearchParams,
-  getStoredWidgetIconIds,
+  getStoredWidgetIconIdsForGroup,
 } from './widget';
 import type { CommunityWidgetType } from './widget';
 
@@ -659,6 +659,43 @@ const renderTileImage = async (blob: Blob): Promise<Blob> => {
 };
 
 /**
+ * Отправляет картинку на сервер загрузки VK.
+ *
+ * Сначала через сервер приложения: он пересылает файл в VK напрямую, без
+ * CORS. Если сервер недоступен (статический хостинг), пробуем прямой POST —
+ * он может упасть с «Failed to fetch», но это лучше, чем ничего.
+ */
+const uploadTileFile = async (
+  uploadUrl: string,
+  blob: Blob,
+  name: string,
+): Promise<string> => {
+  const proxyPath = `${import.meta.env.BASE_URL}api/widget/upload-icon?url=${encodeURIComponent(uploadUrl)}`;
+
+  try {
+    const proxyResponse = await fetch(proxyPath, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png' },
+      body: blob,
+    });
+    if (proxyResponse.ok) {
+      return await proxyResponse.text();
+    }
+  } catch {
+    // Сервер недоступен — пробуем прямой запрос к VK.
+  }
+
+  const form = new FormData();
+  form.append('file', blob, name);
+  const directResponse = await fetch(uploadUrl, { method: 'POST', body: form });
+  const directText = await directResponse.text();
+  if (!directResponse.ok) {
+    throw new Error(`Загрузка картинки не удалась: ${directText.slice(0, 120)}`);
+  }
+  return directText;
+};
+
+/**
  * Загружает картинку в коллекцию сообщества и возвращает её `icon_id`.
  *
  * Виджет принимает изображение только так: URL, data-URI и локальный файл
@@ -681,21 +718,7 @@ const uploadWidgetIcon = async (
     accessToken,
   );
 
-  const form = new FormData();
-  form.append('file', blob, name);
-
-  // Без заголовка `Authorization`: адрес загрузки уже подписан, а лишний
-  // заголовок вызывает CORS-preflight, на который сервер VK не отвечает
-  // («Failed to fetch»).
-  const uploadResponse = await fetch(uploadUrl, {
-    method: 'POST',
-    body: form,
-  });
-  const uploadText = await uploadResponse.text();
-
-  if (!uploadResponse.ok) {
-    throw new Error(`Загрузка картинки не удалась: ${uploadText.slice(0, 120)}`);
-  }
+  const uploadText = await uploadTileFile(uploadUrl, blob, name);
 
   let uploadResult: unknown;
   try {
@@ -724,20 +747,21 @@ type WidgetIconsResult =
  * Возвращает `icon_id` для плиток виджета.
  *
  * Сначала берём готовые идентификаторы из `widgetIcons.json`, если они
- * заполнены: тогда грузить ничего не нужно. Если их нет — загружаем картинки в
- * коллекцию сообщества через VK API (мост) и кэшируем результат на сессию по
- * сообществу, чтобы «обновить → установить» не грузили картинки повторно.
+ * принадлежат этому сообществу: тогда грузить ничего не нужно. Иначе загружаем
+ * картинки в коллекцию сообщества через VK API (мост) и кэшируем результат на
+ * сессию по сообществу, чтобы «обновить → установить» не грузили картинки
+ * повторно.
  */
 const ensureWidgetIconIds = async (
   accessToken: string,
   groupId?: number,
 ): Promise<WidgetIconsResult> => {
-  // Уже есть готовые `icon_id` из `widgetIcons.json` — используем их и не
-  // пытаемся грузить картинки в браузере: такая загрузка падает по CORS с
-  // «Failed to fetch».
-  const stored = getStoredWidgetIconIds();
-  if (stored) {
-    return { ok: true, ids: stored };
+  // Для этого сообщества уже есть готовые `icon_id` — используем их.
+  if (groupId) {
+    const stored = getStoredWidgetIconIdsForGroup(groupId);
+    if (stored) {
+      return { ok: true, ids: stored };
+    }
   }
 
   const cacheKey: number | 'unknown' = groupId ?? 'unknown';

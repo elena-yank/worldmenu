@@ -79,15 +79,18 @@
 VK принимает картинку виджета только как `icon_id` — идентификатор изображения
 **160×240 px** из коллекции сообщества. URL, локальный файл и SVG не подходят.
 
-Основной источник — готовые `icon_id` из [`src/data/widgetIcons.json`](src/data/widgetIcons.json):
-если файл заполнен, приложение подставляет их в `code` и ничего не загружает.
-Заполнить файл можно скриптом по ключу сообщества из `VK_GROUP_TOKEN` (см. ниже).
+Готовые `icon_id` из [`src/data/widgetIcons.json`](src/data/widgetIcons.json) используются,
+только если принадлежат вашему сообществу (совпадает `owner_id` в `icon_id`). Чужие
+идентификаторы VK отклоняет с ошибкой «icon is not a valid id».
 
-Если файл пуст, приложение пытается загрузить картинки при нажатии «Виджет»: получает
-ключ сообщества через `VKWebAppGetCommunityToken` (`scope: 'app_widget'` — VK показывает
-админу окно подтверждения) и грузит квадратные картинки `info1/hat1/wand1/admin1/quibbler1.png`
-через `appWidgets.getGroupImageUploadServer` + `appWidgets.saveGroupImage`. В WebView ВК
-такая загрузка может падать по CORS («Failed to fetch») — тогда используйте скрипт.
+Если для сообщества готовых `icon_id` нет, приложение загружает картинки само при
+нажатии «Виджет»: получает ключ сообщества через `VKWebAppGetCommunityToken`
+(`scope: 'app_widget'` — VK показывает админу окно подтверждения), запрашивает адрес
+загрузки (`appWidgets.getGroupImageUploadServer`) и отправляет квадратные картинки
+`info1/hat1/wand1/admin1/quibbler1.png` **через сервер приложения**
+(`/api/widget/upload-icon`) — он пересылает файл в VK без CORS. Затем картинка
+сохраняется через `appWidgets.saveGroupImage`. Скрипт для ручной загрузки остаётся
+резервным путём (см. ниже).
 
 `icon_id` для `tiles` обязателен: без него VK отклоняет виджет с ошибкой
 `tiles[0].icon_id is empty`. Поэтому, если картинок нет, подставляется

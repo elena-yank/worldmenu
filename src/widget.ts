@@ -123,16 +123,19 @@ const menuItemLink = (appId: number, item: MenuItem, groupId?: number): string =
 const UPLOADED_ICON_IDS = widgetIconIds as Record<string, string>;
 
 /**
- * Готовые идентификаторы картинок из `widgetIcons.json` (если заполнены все).
- *
- * Их загружает скрипт `scripts/upload-widget-icons.mjs`. Приложение
- * предпочитает готовые `icon_id` и не пытается грузить картинки в браузере:
- * такая загрузка падает по CORS с «Failed to fetch».
+ * Готовые идентификаторы картинок из `widgetIcons.json`, если они принадлежат
+ * указанному сообществу. Формат `icon_id` — `<owner_id>_<photo_id>`, где
+ * `owner_id` совпадает с `group_id`, поэтому чужие идентификаторы отбрасываем:
+ * VK их не примет (ошибка «icon is not a valid id»).
  */
-export const getStoredWidgetIconIds = (): Record<string, string> | undefined =>
-  MENU_ITEMS.every((item) => Boolean(UPLOADED_ICON_IDS[item.id]))
-    ? UPLOADED_ICON_IDS
-    : undefined;
+export const getStoredWidgetIconIdsForGroup = (
+  groupId: number,
+): Record<string, string> | undefined => {
+  const belongs = MENU_ITEMS.every((item) =>
+    UPLOADED_ICON_IDS[item.id]?.startsWith(`${groupId}_`),
+  );
+  return belongs ? UPLOADED_ICON_IDS : undefined;
+};
 
 /**
  * Возвращает функцию «пункт меню → icon_id».
@@ -140,7 +143,8 @@ export const getStoredWidgetIconIds = (): Record<string, string> | undefined =>
  * VK принимает картинку только как идентификатор изображения из коллекции
  * сообщества (160×240). Источник выбирается так:
  * 1. идентификаторы, загруженные только что из приложения (переданы в `iconIds`);
- * 2. готовые идентификаторы из `src/data/widgetIcons.json` (если заполнены все);
+ * 2. готовые идентификаторы из `src/data/widgetIcons.json`, если они принадлежат
+ *    этому же сообществу (совпадает `owner_id` в `icon_id`);
  * 3. `club<group_id>` — фото сообщества (VK может показать пустой квадрат,
  *    но `icon_id` для `tiles` обязателен, иначе VK отклоняет виджет);
  * 4. если не известен и `group_id` — `icon_id` не передаём.
@@ -152,7 +156,9 @@ const resolveTileIconId = (
   const source =
     iconIds && MENU_ITEMS.every((item) => iconIds[item.id])
       ? iconIds
-      : getStoredWidgetIconIds();
+      : groupId
+        ? getStoredWidgetIconIdsForGroup(groupId)
+        : undefined;
 
   if (source) {
     return (item) => source[item.id];
