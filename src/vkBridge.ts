@@ -4,6 +4,7 @@ import {
   DEFAULT_WIDGET_TYPE,
   buildWidgetCode,
   getLocationSearchParams,
+  getStoredWidgetIconIds,
 } from './widget';
 import type { CommunityWidgetType } from './widget';
 
@@ -720,19 +721,25 @@ type WidgetIconsResult =
   | { ok: false; message: string };
 
 /**
- * Загружает картинки плиток в коллекцию сообщества и возвращает их `icon_id`.
+ * Возвращает `icon_id` для плиток виджета.
  *
- * Картинки грузятся в сообщество, из которого запущено приложение, поэтому
- * приложение не зависит от предзагруженных идентификаторов из
- * `widgetIcons.json`: при установке и обновлении виджета картинки заливаются
- * автоматически, вручную ничего запускать не нужно. Результат кэшируется на
- * сессию по сообществу — повторные вызовы (например, «обновить», а затем
- * «установить») не грузят картинки заново.
+ * Сначала берём готовые идентификаторы из `widgetIcons.json`, если они
+ * заполнены: тогда грузить ничего не нужно. Если их нет — загружаем картинки в
+ * коллекцию сообщества через VK API (мост) и кэшируем результат на сессию по
+ * сообществу, чтобы «обновить → установить» не грузили картинки повторно.
  */
 const ensureWidgetIconIds = async (
   accessToken: string,
   groupId?: number,
 ): Promise<WidgetIconsResult> => {
+  // Уже есть готовые `icon_id` из `widgetIcons.json` — используем их и не
+  // пытаемся грузить картинки в браузере: такая загрузка падает по CORS с
+  // «Failed to fetch».
+  const stored = getStoredWidgetIconIds();
+  if (stored) {
+    return { ok: true, ids: stored };
+  }
+
   const cacheKey: number | 'unknown' = groupId ?? 'unknown';
   const cached = uploadedWidgetIcons.get(cacheKey);
   if (cached) {

@@ -188,7 +188,11 @@ VK принимает картинку только как идентифика�
 `widgetImage` — квадратная картинка (`info1.png`, `hat1.png`, `wand1.png`, `admin1.png`,
 `quibbler1.png`), отдельная от полноэкранной иллюстрации приложения.
 
-Загрузка автоматическая, из приложения ([`ensureWidgetIconIds()`](src/vkBridge.ts)):
+Основной источник — готовые `icon_id` из [`src/data/widgetIcons.json`](src/data/widgetIcons.json):
+если файл заполнен, [`ensureWidgetIconIds()`](src/vkBridge.ts) берёт их и ничего не
+грузит. Файл заполняется скриптом (см. ниже).
+
+Если файл пуст, приложение пытается загрузить картинки само:
 
 1. `VKWebAppGetCommunityToken` (`scope: 'app_widget'`) — ключ сообщества; админ один раз
    подтверждает права в окне VK, в настройки сообщества заходить не нужно;
@@ -196,23 +200,22 @@ VK принимает картинку только как идентифика�
 3. `POST` файла на этот адрес;
 4. `appWidgets.saveGroupImage` — возвращает `id` вида `230800838_2928790`, он же `icon_id`.
 
-Результат кэшируется на сессию и сразу попадает в `code`, который уходит в
-`appWidgets.update` / `VKWebAppShowCommunityWidgetPreviewBox`.
+Методы VK API вызываются через мост (`VKWebAppCallAPIMethod`): прямой `fetch` к
+`api.vk.com` из WebView блокируется CORS. Сама загрузка файла (`POST` на адрес VK)
+в браузере тоже может падать по CORS с «Failed to fetch» — тогда нужен скрипт.
 
 `icon_id` в `tiles` обязателен — без него VK возвращает ошибку
 `One of the parameters specified was missing or invalid : tiles[0].icon_id is empty`.
 Поэтому при сбое загрузки подставляется `club<group_id>` (фото сообщества): виджет
-установится, но вместо картинок возможны пустые квадраты — тогда нужен резервный скрипт.
+установится, но вместо картинок возможны пустые квадраты.
 
 Перед загрузкой картинка перерисовывается в canvas под 480×720 (`renderTileImage()`),
 иначе квадратный исходник не проходит проверку размера на сервере VK.
 
-Резервный путь — [`scripts/upload-widget-icons.mjs`](scripts/upload-widget-icons.mjs)
-(`npm run widget:icons` с ключом сообщества в `VK_GROUP_TOKEN`). Он делает те же шаги
-и пишет идентификаторы в [`src/data/widgetIcons.json`](src/data/widgetIcons.json).
-Приложение не зависит от этого файла: при установке и обновлении виджета картинки
-всегда заливаются автоматически; из файла они берутся, только если принадлежат
-этому же сообществу (совпадает `owner_id` в `icon_id`).
+Скрипт — [`scripts/upload-widget-icons.mjs`](scripts/upload-widget-icons.mjs)
+(`npm run widget:icons` с ключом сообщества в `VK_GROUP_TOKEN`): делает те же шаги
+на сервере (без CORS) и пишет идентификаторы в
+[`src/data/widgetIcons.json`](src/data/widgetIcons.json), откуда приложение берёт их.
 
 #### Обновление уже установленного виджета
 

@@ -79,22 +79,24 @@
 VK принимает картинку виджета только как `icon_id` — идентификатор изображения
 **160×240 px** из коллекции сообщества. URL, локальный файл и SVG не подходят.
 
-Загрузка автоматическая, из приложения: при нажатии «Виджет» оно получает ключ сообщества
-через `VKWebAppGetCommunityToken` (`scope: 'app_widget'` — VK показывает админу окно
-подтверждения), загружает квадратные картинки `info1/hat1/wand1/admin1/quibbler1.png`
-через `appWidgets.getGroupImageUploadServer` + `appWidgets.saveGroupImage` и подставляет
-полученные `icon_id` в `code`. Заходить в настройки сообщества не нужно.
+Основной источник — готовые `icon_id` из [`src/data/widgetIcons.json`](src/data/widgetIcons.json):
+если файл заполнен, приложение подставляет их в `code` и ничего не загружает.
+Заполнить файл можно скриптом по ключу сообщества из `VK_GROUP_TOKEN` (см. ниже).
+
+Если файл пуст, приложение пытается загрузить картинки при нажатии «Виджет»: получает
+ключ сообщества через `VKWebAppGetCommunityToken` (`scope: 'app_widget'` — VK показывает
+админу окно подтверждения) и грузит квадратные картинки `info1/hat1/wand1/admin1/quibbler1.png`
+через `appWidgets.getGroupImageUploadServer` + `appWidgets.saveGroupImage`. В WebView ВК
+такая загрузка может падать по CORS («Failed to fetch») — тогда используйте скрипт.
 
 `icon_id` для `tiles` обязателен: без него VK отклоняет виджет с ошибкой
-`tiles[0].icon_id is empty`. Поэтому, если загрузить картинки не удалось, подставляется
+`tiles[0].icon_id is empty`. Поэтому, если картинок нет, подставляется
 `club<group_id>` (фото сообщества) — виджет установится, но картинки могут выглядеть
-пустыми квадратами. В этом случае используйте резервный скрипт.
+пустыми квадратами.
 
-Резервный путь для CI или ручной загрузки — [`scripts/upload-widget-icons.mjs`](scripts/upload-widget-icons.mjs):
-он делает то же самое по ключу сообщества из `VK_GROUP_TOKEN` и пишет результат
-в [`src/data/widgetIcons.json`](src/data/widgetIcons.json). Приложение не зависит
-от этого файла: картинки всегда заливаются автоматически при нажатии «Виджет»,
-а из файла они берутся, только если принадлежат этому же сообществу.
+Скрипт для загрузки — [`scripts/upload-widget-icons.mjs`](scripts/upload-widget-icons.mjs):
+он делает те же шаги по ключу сообщества из `VK_GROUP_TOKEN` (на сервере, без CORS)
+и пишет результат в [`src/data/widgetIcons.json`](src/data/widgetIcons.json).
 
 ```powershell
 $env:VK_GROUP_TOKEN="vk1.a...."; npm run widget:icons
